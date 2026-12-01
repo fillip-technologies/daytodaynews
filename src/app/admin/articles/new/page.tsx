@@ -28,6 +28,7 @@ export default async function NewArticlePage() {
       authors={authors.map((a) => ({ value: a.id, label: a.name }))}
       pillars={choices.pillars}
       listings={choices.listings}
+      usedKeywords={choices.usedKeywords}
       seoContext={{ siteUrl: site.siteUrl, titleTemplate: site.titleTemplate }}
     />
   );

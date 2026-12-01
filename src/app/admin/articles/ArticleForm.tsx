@@ -10,6 +10,7 @@ import { ArticleContent } from "@/components/article/ArticleContent";
 import { SeoFields } from "@/components/admin/SeoFields";
 import type { Locale } from "@/i18n/config";
 import { emptySeoFields, type SeoFieldsValue } from "@/lib/seo/validate";
+import { analyzeSeo, defaultFormat, findKeywordOwner, type ArticleFormat, type UsedKeyword } from "@/lib/seo/score";
 import type { FaqItem, ResourceLink } from "@/lib/article-extras";
 import { CoverImageUploader } from "./CoverImageUploader";
 import {
@@ -19,9 +20,9 @@ import {
   FrameworkFields,
   ListingsCard,
   PublishDateField,
-  SeoChecklist,
   toLocalInput,
 } from "./EditorialPanels";
+import { SeoScoreBadges, SeoScorePanel } from "./SeoScore";
 import type { ArticleStatus } from "@/generated/prisma";
 
 /** Editorial-framework extras of one language. */
@@ -79,6 +80,8 @@ type ArticleFormProps = {
   pillars: Option[];
   /** Approved directory listings (slug → name). */
   listings: Option[];
+  /** Focus keywords of all articles, so the SEO score can flag a keyword used twice. */
+  usedKeywords: UsedKeyword[];
   /** Site URL and title formats, for the SEO previews. */
   seoContext: { siteUrl: string; titleTemplate: Record<Locale, string> };
 };
@@ -184,7 +187,7 @@ function ArticleEditor({
   onDiscardDraft,
   ...props
 }: ArticleFormProps & { onDiscardDraft: () => void }) {
-  const { initialData, pillars, listings, topics, authors, seoContext } = props;
+  const { initialData, pillars, listings, topics, authors, seoContext, usedKeywords } = props;
   const router = useRouter();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isEditing = Boolean(initialData?.id);
@@ -240,6 +243,48 @@ function ArticleEditor({
   const [coverIcon, setCoverIcon] = useState(start.coverIcon);
   const [imageUrl, setImageUrl] = useState(start.imageUrl);
   const [imageAlt, setImageAlt] = useState(start.imageAlt);
+
+  // Live SEO score of each language (RankMath-style; rules in src/lib/seo/score.ts).
+  // The article format only sets the length target, so it is not saved.
+  const [articleFormat, setArticleFormat] = useState<ArticleFormat>(() => defaultFormat(start.articleType, start.isPillar));
+  const siteHost = (() => {
+    try {
+      return new URL(seoContext.siteUrl).host;
+    } catch {
+      return "";
+    }
+  })();
+  const seoAnalysis = (code: Locale) => {
+    const articleTitle = code === "en" ? title : hiTitle || title;
+    const keyword = framework[code].focusKeyword;
+    return analyzeSeo({
+      language: code,
+      // What Google shows: the meta title as written, or the title in the site's title format.
+      seoTitle: seo[code].metaTitle || (articleTitle ? seoContext.titleTemplate[code].replace("%s", articleTitle) : ""),
+      metaDescription: seo[code].metaDescription || (code === "en" ? description : hiDescription || description),
+      slug,
+      content: code === "en" ? content : hiContent,
+      focusKeyword: keyword,
+      secondaryKeywords: seo[code].keywords,
+      imageUrl,
+      imageAlt,
+      takeawayCount: framework[code].takeaways.split("\n").filter((l) => l.trim()).length,
+      faqCount: framework[code].faq.filter((f) => f.q.trim() && f.a.trim()).length,
+      siteHost,
+      format: articleFormat,
+      keywordUsedBy: findKeywordOwner(keyword, usedKeywords, initialData?.id),
+    });
+  };
+  const seoScores = { en: seoAnalysis("en"), hi: seoAnalysis("hi") };
+  const hasHindi = Boolean(hiTitle.trim());
+
+  /** Opens the SEO score card of one language. */
+  function showSeoScore(code: EditorLanguage) {
+    setLanguage(code);
+    window.requestAnimationFrame(() =>
+      document.getElementById("seo-score")?.scrollIntoView({ behavior: "smooth", block: "start" }),
+    );
+  }
 
   const values: FormValues = {
     title,
@@ -925,8 +970,20 @@ function ArticleEditor({
           </div>
         </div>
 
-        {/* Right Column: Publication settings & Cover Customizer */}
+        {/* Right Column: SEO score, publication settings & Cover Customizer */}
         <div className="space-y-5">
+          <SeoScorePanel
+            analysis={seoScores[language]}
+            language={language}
+            format={articleFormat}
+            onFormat={setArticleFormat}
+            note={
+              language === "hi" && !hasHindi
+                ? "No Hindi version yet: /hi shows the English article. Write a Hindi title and text to score it."
+                : undefined
+            }
+          />
+
           {/* Publishing Settings */}
           <div className="rounded-2xl border border-border bg-surface-elevated p-6 shadow-2xs space-y-4">
             <h2 className="text-xs font-bold uppercase tracking-wider text-text-primary">
@@ -994,29 +1051,6 @@ function ArticleEditor({
 
             <PublishDateField value={publishedAt} onChange={setPublishedAt} status={status} />
           </div>
-
-          <SeoChecklist
-            title={language === "en" ? title : hiTitle || title}
-            slug={slug}
-            description={language === "en" ? description : hiDescription || description}
-            content={editorContent}
-            focusKeyword={framework[language].focusKeyword}
-            metaTitle={seo[language].metaTitle}
-            metaDescription={seo[language].metaDescription}
-            keywords={seo[language].keywords}
-            imageUrl={imageUrl}
-            imageAlt={imageAlt}
-            takeawayCount={framework[language].takeaways.split("\n").filter((l) => l.trim()).length}
-            faqCount={framework[language].faq.filter((f) => f.q.trim() && f.a.trim()).length}
-            siteHost={(() => {
-              try {
-                return new URL(seoContext.siteUrl).host;
-              } catch {
-                return "";
-              }
-            })()}
-            articleType={articleType}
-          />
 
           <ArticleTypeCard
             articleType={articleType}
@@ -1116,7 +1150,15 @@ function ArticleEditor({
           )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <SeoScoreBadges
+            scores={[
+              { code: "en", score: seoScores.en.score },
+              ...(hasHindi ? [{ code: "hi" as const, score: seoScores.hi.score }] : []),
+            ]}
+            active={language}
+            onSelect={showSeoScore}
+          />
           {isEditing && slug && (
             <Link
               href={`/${language}/articles/${slug}`}
